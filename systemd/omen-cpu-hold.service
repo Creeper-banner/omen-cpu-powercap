@@ -1,22 +1,25 @@
 [Unit]
 Description=HP OMEN CPU 性能档保持（EC 的 ~95s 倒计时会撤销档位，这里定期重申）
 Documentation=https://github.com/ (本地) README.md「第 6/7 轮」
-# 模块要先能加载；hpraw.sh load 会自己 insmod 并带 allow_write=1
-After=multi-user.target
-# 脚本在 /mnt/sub 上：等它挂好再起（否则 insmod 会找不到 .ko）
+# 模块归 DKMS + /etc/modules-load.d/hp_raw.conf 管（开机自动加载），
+# 服务只负责：开写锁 → 补 RAPL → 重申档位。
+After=systemd-modules-load.service
+Wants=systemd-modules-load.service
+# 脚本在 /mnt/sub 上（noexec，所以下面都用 /bin/bash 显式解释）
 RequiresMountsFor=@SRC@
-# 睡眠唤醒后 EC 可能把档位打回 0 —— 不需要 hook：hold 的 10s 轮询自己会补上
+# 睡眠唤醒后 EC 可能把档位打回 0 —— 不需要 hook：hold 的轮询自己会补上
 
 [Service]
 Type=simple
-# @PROFILE@ 默认 1 = 90/130/200；@INTERVAL@ 秒查一次 HPCM（倒计时 ~95s，10s 留足余量）
-# 注意 sudo 会丢环境变量，所以这里直接以 root 跑，不需要 sudo
-ExecStartPre=-/bin/bash @SRC@/scripts/hpraw.sh unload
-ExecStartPre=/bin/bash @SRC@/scripts/hpraw.sh load 1
+# 幂等兜底：早期加载失败（或刚被 DKMS 重编过）时补一次，已加载则是空操作
+ExecStartPre=-/bin/bash -c 'modprobe hp_raw'
+# 写锁只在本服务运行期间打开（故意不写进 modprobe.d；stop 后即关闭）
+ExecStartPre=/bin/bash -c 'echo 1 > /sys/module/hp_raw/parameters/allow_write'
 # RAPL 是易失的（重启回出厂 PL1=55W，会把 EC 的 90W 削成 55W）→ 每次启动补一遍。
 # --clamp 补回 powercap 写路径丢掉的强制执行位（否则写入不生效）。
 # 实测：稳态 = min(EC 的 EL1R, PL1)；boost = min(EC 的 EL2R, PL2)。
 ExecStartPre=/bin/bash @SRC@/scripts/pl.sh set @PL1@ @PL2@ --clamp
+# @PROFILE@ 默认 1 = 90/130/200；每 @INTERVAL@ 秒查一次 HPCM（倒计时 ~95s，10s 留足余量）
 ExecStart=/bin/bash @SRC@/scripts/hpraw.sh hold @PROFILE@ 0 @INTERVAL@
 # hold 是无限循环；异常退出就重来（模块被卸载/内核更新后也能恢复）
 Restart=always

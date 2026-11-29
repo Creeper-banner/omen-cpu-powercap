@@ -34,7 +34,12 @@ num "$INTERVAL" && [ "$INTERVAL" -ge 5 ] || { echo "间隔至少 5s（EC 倒计�
 num "$PL1" && [ "$PL1" -ge 15 ] || { echo "PL1 取 15..157（>90 无收益，<90 就是降档）"; exit 1; }
 num "$PL2" && [ "$PL2" -ge "$PL1" ] && [ "$PL2" -le 157 ] || { echo "PL2 取 PL1..157（EC 上限 130）"; exit 1; }
 
-[ -f "$SRC/modules/hp_raw/hp_raw.ko" ] || { echo "先生成模块：sudo bash $SRC/scripts/hpraw.sh build"; exit 1; }
+# 模块只要能被 modprobe 找到就行（DKMS 装的），仓库里的 .ko 是可选的开发产物
+if ! modinfo -n hp_raw >/dev/null 2>&1 && [ ! -f "$SRC/modules/hp_raw/hp_raw.ko" ]; then
+	echo "找不到 hp_raw 模块，先装：sudo bash $SRC/scripts/install-dkms.sh"
+	echo "（或者只编译不装 DKMS：sudo bash $SRC/scripts/hpraw.sh build）"
+	exit 1
+fi
 
 sed -e "s|@SRC@|$SRC|g" -e "s|@PROFILE@|$PROFILE|g" -e "s|@INTERVAL@|$INTERVAL|g" \
 	-e "s|@PL1@|$PL1|g" -e "s|@PL2@|$PL2|g" \

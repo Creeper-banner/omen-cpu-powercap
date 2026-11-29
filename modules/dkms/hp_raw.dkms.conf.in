@@ -1,0 +1,7 @@
+PACKAGE_NAME="hp_raw"
+PACKAGE_VERSION="@VERSION@"
+MAKE[0]="make -C $kernel_source_dir M=$dkms_tree/$module/$module_version/build modules"
+CLEAN="make -C $kernel_source_dir M=$dkms_tree/$module/$module_version/build clean"
+BUILT_MODULE_NAME[0]="hp_raw"
+DEST_MODULE_LOCATION[0]="/kernel/drivers/platform/x86"
+AUTOINSTALL="yes"

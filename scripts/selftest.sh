@@ -165,6 +165,32 @@ chk "install-hold.sh 替换了全部 5 个占位符" 5 "$(grep -o 's|@[A-Z_0-9]*
 chk "unit 里补 RAPL（pl.sh set，易失值）" 1 "$([ "$(grep -c 'pl.sh set @PL1@ @PL2@ --clamp' "$SRC/../systemd/omen-cpu-hold.service")" -ge 1 ] && echo 1 || echo 0)"
 chk "install-hold.sh 有 --uninstall" 1 "$([ "$(grep -c -- '--uninstall' "$SRC/install-hold.sh")" -ge 1 ] && echo 1 || echo 0)"
 
+echo "== 9e) DKMS 持久化（内核升级不炸）"
+DK=$SRC/../modules/dkms
+HK=$SRC/../systemd/omen-cpu-hold.service
+chk "dkms 模板：hp_raw" 1 "$([ -f "$DK/hp_raw.dkms.conf.in" ] && echo 1 || echo 0)"
+# 本仓库只放 hp_raw 的东西：omen_wmi_boost 的 DKMS 化归它自己的项目，别混进来
+chk "本仓库不掺 omen_wmi_boost" 0 "$(grep -c 'omen_wmi_boost' "$SRC/install-dkms.sh"; true)"
+# 版本由 install-dkms.sh 注入（源码一变就换版本，否则 DKMS 会拿旧产物糊弄）
+chk "模板版本是占位符 @VERSION@" 1 "$(grep -l '^PACKAGE_VERSION="@VERSION@"$' "$DK"/*.in | wc -l)"
+chk "模板占位符只有 @VERSION@" 0 "$(cat "$DK"/*.in | grep -o '@[A-Z_0-9]*@' | grep -vc '^@VERSION@$')"
+chk "hp_raw 模板 BUILT_MODULE_NAME 对" 1 "$(grep -c '^BUILT_MODULE_NAME\[0\]="hp_raw"$' "$DK/hp_raw.dkms.conf.in")"
+chk "模板 AUTOINSTALL=yes" 1 "$(grep -l '^AUTOINSTALL="yes"$' "$DK"/*.in | wc -l)"
+chk "版本号含日期" 1 "$([ "$(grep -c 'date +%Y%m%d' "$SRC/install-dkms.sh")" -ge 1 ] && echo 1 || echo 0)"
+chk "版本号含源码指纹（sha256）" 1 "$([ "$(grep -c 'sha256sum' "$SRC/install-dkms.sh")" -ge 1 ] && echo 1 || echo 0)"
+chk "写 modules-load.d 开机加载" 1 "$([ "$(grep -c 'modules-load.d/hp_raw.conf' "$SRC/install-dkms.sh")" -ge 1 ] && echo 1 || echo 0)"
+chk "写 softdep（wmi 先于 hp_raw）" 1 "$([ "$(grep -c 'softdep hp_raw pre:' "$SRC/install-dkms.sh")" -ge 1 ] && echo 1 || echo 0)"
+chk "写锁不进 modprobe.d（安全边界）" 0 "$(grep -c 'options hp_raw' "$SRC/install-dkms.sh")"
+chk "install-dkms.sh 有 --uninstall" 1 "$([ "$(grep -c -- '--uninstall' "$SRC/install-dkms.sh")" -ge 1 ] && echo 1 || echo 0)"
+# unit：模块不再由服务 insmod（那样内核升级后必然 Invalid module format）
+chk "unit 不再 insmod 仓库里的 .ko" 0 "$(grep -c 'hpraw.sh load\|hpraw.sh unload' "$HK")"
+chk "unit 用 modprobe 兜底" 1 "$([ "$(grep -c 'modprobe hp_raw' "$HK")" -ge 1 ] && echo 1 || echo 0)"
+chk "unit 用 sysfs 开写锁" 1 "$([ "$(grep -c 'allow_write' "$HK")" -ge 1 ] && echo 1 || echo 0)"
+chk "unit 等 systemd-modules-load" 1 "$([ "$(grep -c '^After=systemd-modules-load.service' "$HK")" -ge 1 ] && echo 1 || echo 0)"
+# hpraw.sh 的 load 也优先走 modprobe（DKMS 装好后才不会踩 stale .ko）
+chk "hpraw.sh load 优先 modprobe" 1 "$([ "$(grep -c 'modinfo -n hp_raw' "$SRC/hpraw.sh")" -ge 1 ] && echo 1 || echo 0)"
+chk "install-hold.sh 接受 DKMS 装的模块" 1 "$([ "$(grep -c 'modinfo -n hp_raw' "$SRC/install-hold.sh")" -ge 1 ] && echo 1 || echo 0)"
+
 echo "== 10) hp_raw.ko 能编译（可选：SELFTEST_BUILD=1）"
 if [ "${SELFTEST_BUILD:-0}" = 1 ] && [ -d "/lib/modules/$(uname -r)/build" ]; then
 	if make -C "$SRC/../modules/hp_raw" >/tmp/hp_raw.build 2>&1; then

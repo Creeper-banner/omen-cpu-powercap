@@ -356,34 +356,47 @@ sudo bash scripts/install-hold.sh              # PL1=90 PL2=100（推荐）
 sudo bash scripts/install-hold.sh 1 10 90 157  # 放开 130W 尖峰：更热、跑分略高
 ```
 
-## 工具
+### 第 11 轮：DKMS 持久化（内核升级不再炸）
 
-### 第 10 轮：两个闸门是 AND 关系（RAPL 削峰 / EC 定上限）
+功能全依赖 `hp_raw.ko`，内核一升级就失效。真正的原因不是「模块不在」，而是三件事叠在一起：
 
-重启后掉到 55W 的谜：**MSR `0x610` 是易失的，开机回出厂 `PL1=55W`**，而 EC 的 `EL1R` 一直是 90
-（`ecl` 实测 `EL1R=90` + `PL1=55W` + 稳态 55W）⇒ **生效值 = min(EC, RAPL)**。
+1. `hpraw.sh load()` 只判 `[ -f hp_raw.ko ] || build`，**不校验 vermagic** ⇒ 旧内核的 `.ko` 被
+   `insmod` → `Invalid module format` → unit 的 `Restart=always` 每 10s 重试、永远起不来，45W 静悄悄回来；
+2. 仓库在 `/mnt/sub`：noexec，且 `.ko` 的 SELinux 标签是 **`unlabeled_t`**（`/lib/modules` 里才该是
+   `modules_object_t`）⇒ enforcing 下被拦，之前手工放行过一次；
+3. `hp_raw_init()` 里有 `wmi_has_guid(HPWMI_BIOS_GUID)`，要求 **wmi 总线先初始化**，否则 `-ENODEV`。
+   现在能跑只是因为 udev 恰好抢在服务之前加载了 HP 的 WMI 驱动 —— 靠时序侥幸。
 
-| PL1 设定 | 稳态实测 | 谁在绑 |
+**选 DKMS 而不是 akmods**（两者本机都可用）：
+
+| | DKMS | akmods |
 |---|---|---|
-| 55（出厂/重启后） | **55W** | RAPL |
-| 70 | **70W** | RAPL |
-| 80（PL2=100） | **80W**（前 ~35s 顶 100W） | RAPL |
-| 90 | **90W** | 相等 |
-| 95 | **89–90W** | **EC**（90 = 硬顶） |
-| 120 | **89–90W** | **EC** |
+| 什么时候编 | **装内核时**（`/usr/lib/kernel/install.d/40-dkms.install`），重启前就绪 | **重启后** `akmods.service` 才编，首次启动有空窗 |
+| 交付形态 | 目录 + `dkms.conf` | RPM（spec + tarball + rpmbuild） |
+| 本机现状 | `dkms 3.4.4`，`hp-rgb-lighting` 已在用 | `akmods 0.6.2`，nvidia/v4l2loopback 在用 |
 
-- **向上**：PL1 写 95/120 都停在 90 ⇒ 90 是 EC 上限（与 `EL1R=105` 无效、Windows XTU 调不动一致）。
-- **向下 / 削峰**：MSR 是精确旋钮。`PL1=90 PL2=100` 与 `PL2=157` 稳态一样 90W，
-  但把 `EL2R` 的 **130W 尖峰从 93–97°C + `VDDt` 压到 ~89°C 干净** ⇒ **推荐配置**。
-- `限幅: none` 不代表没撞墙：`0x64F` 只报 package 侧降频，EC/RAPL 的稳态钳制它不报。
+源码还在改，DKMS 的「改文件→跑一条命令」循环更短；等 `hp_raw.c` 冻结了再考虑迁 akmods 也不迟。
+Secure Boot 现为关闭；真开了也不用改 —— dkms 会用 `/var/lib/dkms/mok.key` 自动签名。
 
-持久化：unit 的 `ExecStartPre` 现在会跑 `pl.sh set @PL1@ @PL2@ --clamp`
-（`--clamp` 必须带 —— powercap 写路径会丢强制执行位，丢了等于没设）。
+落点：
 
-```bash
-sudo bash scripts/install-hold.sh              # PL1=90 PL2=100（推荐）
-sudo bash scripts/install-hold.sh 1 10 90 157  # 放开 130W 尖峰：更热、跑分略高
-```
+| 文件/路径 | 作用 |
+|---|---|
+| `modules/dkms/hp_raw.dkms.conf.in` | DKMS 模板，版本是占位符 `@VERSION@` |
+| `scripts/install-dkms.sh` | 暂存源码 → `dkms add/build/install` → 清旧版本 → 写 `modules-load.d`/`modprobe.d` |
+| `/etc/modules-load.d/hp_raw.conf` | 开机 `systemd-modules-load` 加载 |
+| `/etc/modprobe.d/hp_raw.conf` | `softdep hp_raw pre: wmi hp_wmi`（补上面第 3 条） |
+| `systemd/omen-cpu-hold.service` | 删掉 `unload`/`load`，改 `modprobe hp_raw` 兜底 + `echo 1 > allow_write`（写锁只在服务期间开） |
+
+**版本号 = `1.0.YYYYMMDD.<源码 sha256 前 8 位>`**：DKMS 按版本缓存，源码改了不换版本就会静默用旧产物；
+同一天同一份源码重复跑则是空操作。
+
+本仓库**只管 `hp_raw`**。`omen_wmi_boost` 是另一个项目的模块，它的 DKMS 化也放在那个项目的目录里
+（`5080-Unlock_Linux-main/scripts/omen-wmi-boost-dkms`），不进这个仓库 —— 两套机制往 `/lib/modules`
+里塞同一份模块时 `depmod` 会报警且极难判，所以那边同时会把旧的 kernel-install 钩子停用。
+
+回归：`bash scripts/selftest.sh` 新增 9e 一节（模板合法性、`@VERSION@` 唯一占位符、`softdep`、
+**写锁不许进 modprobe.d**、unit 不再 `insmod`），全绿。
 
 ## 工具
 

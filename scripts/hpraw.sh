@@ -29,9 +29,17 @@ build() {
 }
 
 load() {
-	[ -f "$DIR/hp_raw.ko" ] || build
 	modprobe wmi 2>/dev/null || true
-	insmod "$DIR/hp_raw.ko" ${1:+allow_write=$1}
+	# 优先用 DKMS 装进 /lib/modules 的那份：跟内核版本对得上、SELinux 标签正确。
+	# 仓库里的 .ko 只在开发时（没装 DKMS）兜底。
+	if modinfo -n hp_raw >/dev/null 2>&1; then
+		modprobe hp_raw ${1:+allow_write=$1} || die "modprobe hp_raw 失败：dmesg | tail 看原因"
+	elif [ -f "$DIR/hp_raw.ko" ]; then
+		insmod "$DIR/hp_raw.ko" ${1:+allow_write=$1} || die "insmod 失败（内核升级后没重编？先 sudo bash scripts/install-dkms.sh）"
+	else
+		build
+		insmod "$DIR/hp_raw.ko" ${1:+allow_write=$1} || die "insmod 失败"
+	fi
 	echo "已加载：$RAW"
 	ls -l "$RAW"
 }

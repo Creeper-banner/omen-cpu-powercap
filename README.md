@@ -15,9 +15,11 @@
 ## 仓库内容
 
 - `modules/hp_raw`：内核模块，负责读写 HP BIOS WMI 原始命令；
+- `modules/dkms` + `scripts/install-dkms.sh`：把模块交给 DKMS 管理（内核升级后自动重建）；
 - `systemd/omen-cpu-hold.service`：Systemd 持久化服务；
 - `scripts`：本项目的各种脚本文件：
-  - `hpraw.sh`：安装 / 卸载 `hp_raw` 内核模块；
+  - `install-dkms.sh`：用 DKMS 编译安装 `hp_raw` 并配好开机自动加载；
+  - `hpraw.sh`：手工编译 / 加载 / 卸载 `hp_raw` 内核模块（开发调试用）；
   - `pl.sh`：修改 PL1 / PL2；
   - `loadtest.sh`：烤机并读取功耗（需 sudo）；
   - `install-hold.sh`：安装 `omen-cpu-hold` 服务；
@@ -25,7 +27,7 @@
 
 ## 使用方法
 
-1. 构建并加载 `hp_raw` 内核模块（似乎 Systemd 服务包含此内容）：`sudo bash scripts/hpraw.sh build` +  `sudo bash scripts/hpraw.sh load 1`
+1. 安装内核模块（DKMS，内核升级后自动重建，无需再手动干预）：`sudo bash scripts/install-dkms.sh`
 2. 安装服务：`sudo scripts/install-hold.sh 1 10 [PL1] [PL2]`
   - 参数说明：
     - `1` -> EC 性能模式，保持 1；
@@ -35,7 +37,9 @@
 
 烤机脚本基本使用方法：`sudo scripts/loadtest.sh [烤机时间]`。
 
-> 更新系统内核后可能需要重新构建并加载 `hp_raw` 内核模块。若出现问题请尝试重新运行 `hpraw.sh` 并运行 `systemctl restart omen-cpu-hold`。
+> 内核更新后模块会自动重建（DKMS）：装内核时就编好，重启后由 `/etc/modules-load.d/hp_raw.conf`
+> 加载、`softdep hp_raw pre: wmi hp_wmi` 保证顺序，服务再补上 PL1 / PL2 与性能模式。
+> 升级或改过 `hp_raw.c` 之后，重跑 `sudo bash scripts/install-dkms.sh`（幂等；源码变了自动换版本重编）。
 
 ## 其他
 
